@@ -86,7 +86,14 @@
     transition:opacity .7s ease,transform .7s cubic-bezier(.2,.7,.2,1),box-shadow .35s ease}
   .card.in{opacity:1;transform:translateY(0) scale(1)}
   .card:hover{box-shadow:0 22px 48px rgba(0,0,0,.55)}
-  .card .ph{overflow:hidden;position:relative}
+  .card{perspective:900px}
+  .card .ph{overflow:hidden;position:relative;
+    transition:transform .18s ease-out;transform-style:preserve-3d;will-change:transform}
+  .card .glare{position:absolute;inset:0;z-index:3;pointer-events:none;
+    background:radial-gradient(420px circle at var(--gx,50%) var(--gy,50%),
+      rgba(255,255,255,.28),transparent 65%);
+    opacity:0;transition:opacity .3s ease;mix-blend-mode:screen}
+  .card:hover .glare{opacity:1}
   .card img{display:block;width:100%;height:100%;object-fit:cover;
     transition:transform .8s cubic-bezier(.2,.7,.2,1)}
   .card:hover img{transform:scale(1.07)}
@@ -107,13 +114,40 @@
     justify-content:center;background:rgba(10,8,6,.94);backdrop-filter:blur(10px);
     opacity:0;pointer-events:none;transition:opacity .35s ease}
   .lb.open{opacity:1;pointer-events:auto}
-  .lb-stage{position:relative;width:min(92vw,1080px);height:min(74vh,760px);
-    display:flex;align-items:center;justify-content:center}
-  .lb-stage img{max-width:100%;max-height:100%;border-radius:14px;object-fit:contain;
-    box-shadow:0 30px 80px rgba(0,0,0,.7)}
-  .lb.open .lb-stage img{animation:lbIn .5s cubic-bezier(.2,.7,.2,1) both,kenburns 14s ease-in-out .5s infinite alternate}
+  .lb-stage{position:relative;width:min(92vw,1080px);height:min(76vh,780px);
+    display:flex;align-items:center;justify-content:center;perspective:1500px}
+  /* 3D 卡牌 */
+  .card3d{position:relative;transform-style:preserve-3d;will-change:transform;
+    cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+  .card3d.dragging{cursor:grabbing}
+  .card3d.anim{transition:transform .7s cubic-bezier(.2,.8,.25,1)}
+  .card-face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;
+    border-radius:16px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.7)}
+  .card-face.front{background:#000}
+  .card-face.front img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+  .card-face.back{transform:rotateY(180deg);
+    background:linear-gradient(150deg,#241a10,#14110d 55%,#241a10);
+    border:1px solid rgba(232,160,76,.45);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+    padding:24px;text-align:center}
+  .card-face.back::before{content:"";position:absolute;inset:12px;border:1px solid rgba(232,160,76,.35);
+    border-radius:10px;pointer-events:none}
+  .card-face.back .back-mark{font-size:64px;color:var(--accent);opacity:.9}
+  .card-face.back h4{font-size:20px;letter-spacing:.2em}
+  .card-face.back p{font-size:13px;color:var(--muted);line-height:1.8;word-break:break-all}
+  .card-face.back .back-hint{font-size:12px;color:var(--accent);letter-spacing:.15em}
+  .card-glare{position:absolute;inset:0;z-index:3;pointer-events:none;border-radius:16px;
+    background:radial-gradient(480px circle at var(--gx,50%) var(--gy,50%),
+      rgba(255,255,255,.30),rgba(255,255,255,.06) 45%,transparent 70%);
+    mix-blend-mode:screen;opacity:0;transition:opacity .3s ease}
+  .card3d:hover .card-glare{opacity:1}
+  .lb.open .lb-stage{animation:lbIn .5s cubic-bezier(.2,.7,.2,1) both}
   @keyframes lbIn{from{opacity:0;transform:scale(.94) translateY(14px)}to{opacity:1;transform:scale(1) translateY(0)}}
-  @keyframes kenburns{from{transform:scale(1)}to{transform:scale(1.06)}}
+  .lb-tools2{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);
+    display:flex;gap:10px;z-index:5}
+  .lb-tools2 .lb-btn{position:static;width:auto;height:38px;border-radius:999px;
+    padding:0 18px;font-size:14px}
+  .lb-hint{position:absolute;bottom:22px;left:20px;color:var(--muted);font-size:12px;z-index:5}
   .lb-cap{margin-top:20px;text-align:center;max-width:640px;padding:0 20px}
   .lb-cap h3{font-size:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .lb-cap p{margin-top:6px;font-size:14px;color:var(--muted);line-height:1.6}
@@ -180,7 +214,7 @@
   <div class="grid" id="grid"></div>
 </main>
 
-<footer>点击任意照片可全屏浏览，支持键盘 ← → 切换、Esc 关闭、空格自动播放<br>
+<footer>点击任意照片可全屏浏览，拖拽旋转卡牌、双击翻面，键盘 ← → 切换、Esc 关闭、空格自动播放<br>
 照片全部在本地读取，不上传 · 打开 index.html 即可使用，也可通过 GitHub Pages 在线浏览</footer>
 
 <!-- Lightbox -->
@@ -190,11 +224,27 @@
     <button class="lb-btn lb-play" id="lbPlay">▶ 自动播放</button>
   </div>
   <button class="lb-btn lb-close" id="lbClose" title="关闭 (Esc)">✕</button>
-  <div class="lb-stage"><img id="lbImg" alt=""></div>
+  <div class="lb-stage">
+    <div class="card3d" id="card3d">
+      <div class="card-face front"><img id="lbImg" alt="" draggable="false"></div>
+      <div class="card-face back">
+        <div class="back-mark">✦</div>
+        <h4 id="backTitle"></h4>
+        <p id="backDesc"></p>
+        <div class="back-hint">双击卡牌或点「翻面」回到正面</div>
+      </div>
+      <div class="card-glare" id="cardGlare"></div>
+    </div>
+  </div>
   <div class="lb-cap"><h3 id="lbTitle"></h3><p id="lbDesc"></p></div>
   <button class="lb-btn lb-prev" id="lbPrev" title="上一张 (←)">‹</button>
   <button class="lb-btn lb-next" id="lbNext" title="下一张 (→)">›</button>
   <a class="lb-dl" id="lbDl" download>⬇ 保存原图</a>
+  <span class="lb-hint">拖拽旋转 · 双击翻面 · F 翻面 · R 复位</span>
+  <div class="lb-tools2">
+    <button class="lb-btn" id="lbFlip">🔄 翻面</button>
+    <button class="lb-btn" id="lbReset">↺ 复位</button>
+  </div>
   <div class="lb-progress" id="lbProgress"></div>
 </div>
 
@@ -255,13 +305,15 @@ async function loadFromFiles(files){
     name: f.name,
     date: new Date(f.lastModified),
     size: f.size,
-    ratio: 'r-43'
+    ratio: 'r-43',
+    aspect: 4/3
   }));
   // 按图片实际比例定卡片形状
   await Promise.all(PHOTOS.map(p => new Promise(res => {
     const im = new Image();
     im.onload = () => {
       const a = im.naturalWidth / im.naturalHeight;
+      p.aspect = a;
       p.ratio = a > 1.35 ? 'r-169' : a < 0.75 ? 'r-34' : a > 1.05 ? 'r-43' : 'r-11';
       res();
     };
@@ -330,12 +382,25 @@ function render(){
     card.innerHTML =
       '<div class="ph ' + p.ratio + '">' +
         '<img src="' + p.src + '" alt="' + p.name.replace(/"/g,'') + '" loading="lazy">' +
+        '<span class="tag">🃏</span>' +
         '<span class="zoom-ico">⤢</span>' +
+        '<span class="glare"></span>' +
         '<figcaption class="cap"><h3>' + p.name.replace(/</g,'&lt;') + '</h3>' +
         '<p>' + fmtDate(p.date) + ' · ' + fmtSize(p.size) + '</p></figcaption>' +
       '</div>';
     card.style.transitionDelay = (i % 3) * 70 + 'ms';
     card.addEventListener('click', () => openLb(i));
+    /* 卡片悬停 3D 微倾 + 流光 */
+    const ph = card.querySelector('.ph');
+    card.addEventListener('mousemove', e => {
+      const r = card.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width;
+      const py = (e.clientY - r.top) / r.height;
+      ph.style.transform = 'rotateY(' + ((px - .5) * 10).toFixed(2) + 'deg) rotateX(' + ((.5 - py) * 10).toFixed(2) + 'deg)';
+      ph.style.setProperty('--gx', (px * 100) + '%');
+      ph.style.setProperty('--gy', (py * 100) + '%');
+    });
+    card.addEventListener('mouseleave', () => { ph.style.transform = ''; });
     grid.appendChild(card);
     requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('in')));
   });
@@ -381,27 +446,52 @@ window.addEventListener('drop', async e => {
   if (files.length) loadFromFiles(files);
 });
 
-/* ---------- 灯箱 ---------- */
+/* ---------- 3D 卡牌灯箱 ---------- */
 const lb = document.getElementById('lb');
+const stage = document.querySelector('.lb-stage');
+const card3d = document.getElementById('card3d');
+const cardGlare = document.getElementById('cardGlare');
 const lbImg = document.getElementById('lbImg');
 const lbTitle = document.getElementById('lbTitle');
 const lbDesc = document.getElementById('lbDesc');
+const backTitle = document.getElementById('backTitle');
+const backDesc = document.getElementById('backDesc');
 const lbCounter = document.getElementById('lbCounter');
 const lbDl = document.getElementById('lbDl');
 const lbProgress = document.getElementById('lbProgress');
 const lbPlay = document.getElementById('lbPlay');
 let cur = 0, timer = null;
 
+/* 卡牌旋转状态 */
+let rotX = 0, rotY = 0, flipped = false;
+let dragging = false, startX = 0, startY = 0, baseRotX = 0, baseRotY = 0;
+let downT = 0, moved = 0, velX = 0, velY = 0, lastPX = 0, lastPY = 0, inertiaId = null;
+
+function applyTransform(animate){
+  card3d.classList.toggle('anim', !!animate);
+  const y = rotY + (flipped ? 180 : 0);
+  card3d.style.transform = 'rotateX(' + rotX.toFixed(2) + 'deg) rotateY(' + y.toFixed(2) + 'deg)';
+}
+function sizeCard(p){
+  const maxW = stage.clientWidth, maxH = stage.clientHeight;
+  let h = maxH, w = h * p.aspect;
+  if (w > maxW){ w = maxW; h = w / p.aspect; }
+  card3d.style.width = Math.round(w) + 'px';
+  card3d.style.height = Math.round(h) + 'px';
+}
 function show(idx){
   cur = (idx + PHOTOS.length) % PHOTOS.length;
   const p = PHOTOS[cur];
-  lbImg.style.animation = 'none';
-  void lbImg.offsetWidth;
-  lbImg.style.animation = '';
+  rotX = 0; rotY = 0; flipped = false;
+  applyTransform(false);
+  sizeCard(p);
   lbImg.src = p.src;
   lbImg.alt = p.name;
   lbTitle.textContent = p.name;
   lbDesc.textContent = fmtDate(p.date) + ' · ' + fmtSize(p.size);
+  backTitle.textContent = p.name;
+  backDesc.innerHTML = fmtDate(p.date) + ' · ' + fmtSize(p.size) +
+    '<br>第 ' + (cur + 1) + ' / ' + PHOTOS.length + ' 张 · ' + (folderLabel || '本地图库');
   lbCounter.textContent = (cur + 1) + ' / ' + PHOTOS.length;
   lbDl.href = p.src;
   lbDl.download = p.name;
@@ -409,6 +499,60 @@ function show(idx){
 }
 function openLb(i){ lb.classList.add('open'); document.body.style.overflow = 'hidden'; show(i); }
 function closeLb(){ lb.classList.remove('open'); document.body.style.overflow = ''; stopPlay(); }
+function flipCard(){ flipped = !flipped; applyTransform(true); }
+function resetCard(){ rotX = 0; rotY = 0; flipped = false; applyTransform(true); }
+
+/* 拖拽旋转：指针按下拖动，松手带惯性 */
+card3d.addEventListener('pointerdown', e => {
+  dragging = true; moved = 0; downT = performance.now();
+  startX = e.clientX; startY = e.clientY; lastPX = e.clientX; lastPY = e.clientY;
+  baseRotX = rotX; baseRotY = rotY;
+  velX = 0; velY = 0;
+  if (inertiaId){ cancelAnimationFrame(inertiaId); inertiaId = null; }
+  card3d.classList.add('dragging');
+  card3d.classList.remove('anim');
+  card3d.setPointerCapture(e.pointerId);
+});
+card3d.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - startX, dy = e.clientY - startY;
+  moved = Math.max(moved, Math.abs(dx) + Math.abs(dy));
+  velX = e.clientX - lastPX; velY = e.clientY - lastPY;
+  lastPX = e.clientX; lastPY = e.clientY;
+  rotY = baseRotY + dx * 0.45;
+  rotX = Math.max(-60, Math.min(60, baseRotX - dy * 0.45));
+  applyTransform(false);
+  const r = card3d.getBoundingClientRect();
+  cardGlare.style.setProperty('--gx', ((e.clientX - r.left) / r.width * 100) + '%');
+  cardGlare.style.setProperty('--gy', ((e.clientY - r.top) / r.height * 100) + '%');
+});
+function endDrag(e){
+  if (!dragging) return;
+  dragging = false;
+  card3d.classList.remove('dragging');
+  const dt = performance.now() - downT;
+  const dx = e.clientX - startX, dy = e.clientY - startY;
+  /* 快甩：横向甩动切上一张/下一张 */
+  if (dt < 280 && Math.abs(dx) > 110 && Math.abs(dy) < 70){ show(cur + (dx < 0 ? 1 : -1)); return; }
+  /* 惯性滑动 */
+  let vx = velX * 0.45, vy = -velY * 0.45;
+  (function inertia(){
+    vx *= 0.94; vy *= 0.94;
+    if (Math.abs(vx) < 0.15 && Math.abs(vy) < 0.15){ inertiaId = null; return; }
+    rotY += vx; rotX = Math.max(-60, Math.min(60, rotX + vy));
+    applyTransform(false);
+    inertiaId = requestAnimationFrame(inertia);
+  })();
+}
+card3d.addEventListener('pointerup', endDrag);
+card3d.addEventListener('pointercancel', endDrag);
+card3d.addEventListener('dblclick', e => { e.preventDefault(); flipCard(); });
+document.getElementById('lbFlip').addEventListener('click', flipCard);
+document.getElementById('lbReset').addEventListener('click', resetCard);
+window.addEventListener('resize', () => {
+  if (lb.classList.contains('open') && PHOTOS[cur]) sizeCard(PHOTOS[cur]);
+});
+
 function restartProgress(){
   lbProgress.style.transition = 'none';
   lbProgress.style.width = '0%';
@@ -441,16 +585,10 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeLb();
   if (e.key === 'ArrowLeft') show(cur - 1);
   if (e.key === 'ArrowRight') show(cur + 1);
+  if (e.key === 'f' || e.key === 'F') flipCard();
+  if (e.key === 'r' || e.key === 'R') resetCard();
   if (e.key === ' '){ e.preventDefault(); timer ? stopPlay() : startPlay(); }
 });
-let tx = null;
-lb.addEventListener('touchstart', e => { tx = e.touches[0].clientX; }, {passive:true});
-lb.addEventListener('touchend', e => {
-  if (tx === null) return;
-  const dx = e.changedTouches[0].clientX - tx;
-  if (Math.abs(dx) > 50) show(cur + (dx < 0 ? 1 : -1));
-  tx = null;
-}, {passive:true});
 </script>
 </body>
 </html>

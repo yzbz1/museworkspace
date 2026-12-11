@@ -26,6 +26,6 @@
 
 ## 来源
 
-封面图来自 Dragon Ball Universe Wiki（dragonballuniverse.fandom.com），卷名、发售日与收录话数以该站卷目表为准。版权归集英社 / 鸟山明所有，仅供个人收藏浏览。
+封面图来自 Dragon Ball Universe Wiki（dragonballuniverse.fandom.com），卷名、发售日与收录话数以该站卷目表为准。卷名与话名均为中文：卷名采用大陆版（中国少年儿童出版社）译名，日文原名与英文维基核对过；话名来自中文漫画站的章节目录。版权归集英社 / 鸟山明所有，仅供个人收藏浏览。
 
 原图（520×825 PNG）未随仓库提交，本地存放在 `dragon-ball-covers/originals/`。

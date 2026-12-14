@@ -250,6 +250,50 @@ html, body {
 .composer-btns { display: flex; flex-direction: column; gap: 6px; }
 .composer-hint { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
+/* 引用页面工具条与附件条 */
+.composer-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.btn-tool { padding: 4px 9px; font-size: 12px; }
+.composer-tools-hint { font-size: 11px; color: var(--muted); }
+.attachment-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 8px 5px 10px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.attachment-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.attachment-remove {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.attachment-remove:hover { color: var(--danger); }
+.bubble .quote-ref {
+  background: rgba(127, 140, 160, 0.2);
+  border-radius: 8px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .mention-popup {
   position: absolute;
   left: 10px;

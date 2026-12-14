@@ -5,6 +5,7 @@
  * 配置以网关为单位（参考 DeepSeek Harness 的设置方式）：一个网关配一次
  * Base URL + 密钥，下面挂多个模型（「获取可用模型」从接口拉，隐藏模型可
  * 手动添加名称）；群成员按模型拉，每个成员对应某个网关下的一个模型。
+ * 「引用页面 / 引用选中」：点按钮时才读取当前标签页，内容随消息发给网关。
  * 密钥只存 chrome.storage.local。
  */
 
@@ -117,6 +118,94 @@ function parseTargetMembers(text, memberList) {
     return re.test(text);
   });
   return targets.length ? targets : enabled;
+}
+
+// ---------- 纯逻辑：引用当前页面 / 选中文字 ----------
+var PAGE_TEXT_LIMIT = 12000;
+
+// 清理页面文字：统一换行、压掉多余空白和空行，超长截断并标记。
+function cleanPageText(raw, limit) {
+  var cap = typeof limit === "number" && limit > 0 ? limit : PAGE_TEXT_LIMIT;
+  var text = String(raw == null ? "" : raw)
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\t\u00a0\u3000]+/g, " ")
+    .replace(/ +/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  var truncated = false;
+  if (text.length > cap) {
+    text = text.slice(0, cap);
+    truncated = true;
+  }
+  return { text: text, truncated: truncated };
+}
+
+// 判断页面能不能被插件读取：ok 可读；system/store/pdf/file 读不了；unknown 地址未知。
+function classifyPageUrl(url) {
+  var u = String(url || "").trim();
+  if (!u) return "unknown";
+  var lower = u.toLowerCase();
+  if (lower.indexOf("file:") === 0) return "file";
+  if (/^(chrome|edge|about|chrome-extension|moz-extension|view-source|devtools|chrome-search|chrome-untrusted|data|javascript|blob):/.test(lower)) {
+    return "system";
+  }
+  var parsed;
+  try {
+    parsed = new URL(u);
+  } catch (e) {
+    return "unknown";
+  }
+  var host = parsed.hostname.toLowerCase();
+  if (host === "chromewebstore.google.com" ||
+      (host === "chrome.google.com" && parsed.pathname.indexOf("/webstore") === 0) ||
+      host === "microsoftedge.microsoft.com") {
+    return "store";
+  }
+  if (/\.pdf$/i.test(parsed.pathname)) return "pdf";
+  if (parsed.protocol === "http:" || parsed.protocol === "https:") return "ok";
+  return "system";
+}
+
+// 发给模型的引用块。attachment: {kind:"page"|"selection", title, url, text, truncated}
+function formatAttachmentBlock(attachment) {
+  if (!attachment) return "";
+  var title = String(attachment.title || "").trim() || "（无标题）";
+  var url = String(attachment.url || "").trim();
+  var tail = attachment.truncated
+    ? "\n（内容较长，以上为前 " + PAGE_TEXT_LIMIT + " 字，已截断）"
+    : "";
+  if (attachment.kind === "selection") {
+    return "【引用选中文字】\n来源：" + title + (url ? "（" + url + "）" : "") +
+      "\n" + String(attachment.text || "") + tail;
+  }
+  return "【引用页面】\n标题：" + title + (url ? "\n链接：" + url : "") +
+    "\n正文：\n" + String(attachment.text || "") + tail;
+}
+
+function defaultQuotePrompt(attachment) {
+  return attachment && attachment.kind === "selection"
+    ? "请看这段选中文字。"
+    : "请看这篇页面内容。";
+}
+
+// 模型实际收到的用户消息：用户打的字 + 引用块；没打字时用默认提示。
+function composeUserContent(userText, attachment) {
+  var text = String(userText || "").trim();
+  if (!attachment) return text;
+  return (text || defaultQuotePrompt(attachment)) + "\n\n" + formatAttachmentBlock(attachment);
+}
+
+// 附件条 / 气泡里引用行的文案。attachment 可带 chars（历史记录里只存字数不存全文）。
+function attachmentChipLabel(attachment) {
+  if (!attachment) return "";
+  var chars = typeof attachment.chars === "number"
+    ? attachment.chars
+    : String(attachment.text || "").length;
+  var count = chars.toLocaleString("en-US") + " 字" + (attachment.truncated ? "，已截断" : "");
+  if (attachment.kind === "selection") return "引用选中文字 · " + count;
+  var title = String(attachment.title || "").trim() || "（无标题）";
+  return "引用页面：" + title + " · " + count;
 }
 
 // ---------- 纯逻辑：v1 → v2 迁移 ----------
@@ -232,6 +321,7 @@ var requestSeq = 0;
 var pendingChats = new Map();   // requestId -> {member, bubbleEl, wrapEl, text, raf}
 var pendingCalls = new Map();   // requestId -> {resolve}（获取模型 / 测试连接）
 var mentionState = { open: false, items: [], active: 0, start: -1 };
+var pendingAttachment = null; // 待发送的页面引用 {kind, title, url, text, truncated}，发送后清空
 
 var $ = function (id) { return document.getElementById(id); };
 
@@ -532,7 +622,20 @@ function messageEl(entry) {
 
   var bubble = document.createElement("div");
   bubble.className = "bubble" + (entry.error ? " error" : "");
-  bubble.innerHTML = renderMarkdown(entry.text || "");
+  if (entry.attachment) {
+    // 带页面引用的消息：气泡里只显示紧凑引用行 + 用户打的字，
+    // 引用全文在 entry.text 里（发给模型、存历史），不在气泡里刷屏。
+    var ref = document.createElement("div");
+    ref.className = "quote-ref";
+    ref.textContent = "📎 " + attachmentChipLabel(entry.attachment);
+    if (entry.attachment.url) ref.title = entry.attachment.url;
+    bubble.appendChild(ref);
+    var bodyEl = document.createElement("div");
+    bodyEl.innerHTML = renderMarkdown(entry.displayText || "");
+    bubble.appendChild(bodyEl);
+  } else {
+    bubble.innerHTML = renderMarkdown(entry.text || "");
+  }
   main.appendChild(bubble);
   wrap.appendChild(main);
   return wrap;
@@ -727,7 +830,8 @@ function updateComposerState() {
 async function sendMessage() {
   var input = $("inputBox");
   var text = input.value.trim();
-  if (!text || pendingChats.size) return;
+  var attachment = pendingAttachment;
+  if ((!text && !attachment) || pendingChats.size) return;
 
   var enabled = enabledMembers();
   if (!enabled.length) {
@@ -735,6 +839,10 @@ async function sendMessage() {
     return;
   }
   var targets = parseTargetMembers(text, members);
+
+  // 引用随这条消息发出，先消费掉附件条，避免重复发送
+  pendingAttachment = null;
+  renderAttachmentChip();
 
   // 发送点击是用户手势，趁现在把目标网关的域名权限申请好（同域名只申请一次）
   var grantByGateway = {};
@@ -750,7 +858,23 @@ async function sendMessage() {
   input.value = "";
   hideMentionPopup();
 
-  var userEntry = { role: "user", name: "群主", text: text, time: Date.now() };
+  // entry.text 存发给模型的全文（用户的话 + 引用块），后续追问时成员仍看得到；
+  // displayText + attachment 元信息只用于气泡紧凑显示，不重复存引用全文。
+  var userEntry = {
+    role: "user", name: "群主",
+    text: composeUserContent(text, attachment),
+    time: Date.now()
+  };
+  if (attachment) {
+    userEntry.displayText = text || defaultQuotePrompt(attachment);
+    userEntry.attachment = {
+      kind: attachment.kind,
+      title: attachment.title,
+      url: attachment.url,
+      chars: attachment.text.length,
+      truncated: !!attachment.truncated
+    };
+  }
   messages.push(userEntry);
   messages = messages.slice(-200);
   saveState();
@@ -822,6 +946,180 @@ function stopAll() {
   pendingChats.forEach(function (_, requestId) {
     try { port.postMessage({ type: "abort", requestId: requestId }); } catch (e) { /* 忽略 */ }
   });
+}
+
+// ---------- 引用当前页面 / 选中文字 ----------
+// 只在用户点按钮时读取当前标签页（activeTab + scripting），读到的内容只随
+// 消息发给用户配置的网关。内网 http 页面同样可读。
+
+var quotingInProgress = false;
+
+// 注入到页面里执行的函数：必须自包含，不能引用侧边栏里的变量。
+function extractPageInTab() {
+  var selection = "";
+  try {
+    var sel = window.getSelection ? window.getSelection() : null;
+    selection = sel ? String(sel.toString() || "") : "";
+  } catch (e) {
+    selection = "";
+  }
+  function textOf(el) {
+    if (!el) return "";
+    try {
+      return String(el.innerText || el.textContent || "");
+    } catch (e) {
+      return "";
+    }
+  }
+  var main = document.querySelector("article") || document.querySelector("main");
+  var text = textOf(main);
+  if (text.trim().length < 200) {
+    var bodyText = textOf(document.body);
+    if (bodyText.trim().length > text.trim().length) text = bodyText;
+  }
+  return {
+    title: document.title || "",
+    url: location.href,
+    selection: selection,
+    text: text
+  };
+}
+
+function tryExtractPage(tabId) {
+  return new Promise(function (resolve) {
+    try {
+      chrome.scripting.executeScript(
+        { target: { tabId: tabId }, func: extractPageInTab },
+        function (results) {
+          if (chrome.runtime.lastError || !results || !results[0] || !results[0].result) {
+            resolve(null);
+          } else {
+            resolve(results[0].result);
+          }
+        }
+      );
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+function unscriptableToast(category) {
+  if (category === "store") return "应用商店页面不允许插件读取，换个普通网页再试。";
+  if (category === "pdf") return "PDF 页面读不了正文，换个普通网页，或选中文字复制后粘贴到输入框。";
+  if (category === "file") return "本地文件页面需要先在扩展详情里打开「允许访问文件网址」，或换个网页再试。";
+  return "这个页面读不了（浏览器系统页、扩展页等不允许插件读取），换个普通网页再试。";
+}
+
+function setPendingAttachment(attachment) {
+  pendingAttachment = attachment;
+  renderAttachmentChip();
+}
+
+function renderAttachmentChip() {
+  var chip = $("attachmentChip");
+  if (!pendingAttachment) {
+    chip.classList.add("hidden");
+    return;
+  }
+  var label = $("attachmentLabel");
+  label.textContent = "📎 " + attachmentChipLabel(pendingAttachment);
+  label.title = pendingAttachment.url || "";
+  chip.classList.remove("hidden");
+}
+
+function updateQuoteButtons() {
+  $("btnQuotePage").disabled = quotingInProgress;
+  $("btnQuoteSelection").disabled = quotingInProgress;
+}
+
+async function quoteCurrentPage(kind) {
+  if (quotingInProgress) return;
+  if (typeof chrome === "undefined" || !chrome.tabs || !chrome.scripting) {
+    toast("当前浏览器不支持读取页面，请升级 Chrome/Edge 后再试。");
+    return;
+  }
+  quotingInProgress = true;
+  updateQuoteButtons();
+  try {
+    var tabs = await new Promise(function (resolve) {
+      try {
+        chrome.tabs.query({ active: true, currentWindow: true }, function (list) {
+          resolve(chrome.runtime.lastError ? [] : (list || []));
+        });
+      } catch (e) {
+        resolve([]);
+      }
+    });
+    var tab = tabs[0];
+    if (!tab || tab.id == null) {
+      toast("找不到当前标签页，点一下工具栏的插件图标再试。");
+      return;
+    }
+
+    var category = classifyPageUrl(tab.url || "");
+    if (category !== "ok" && category !== "unknown") {
+      toast(unscriptableToast(category));
+      return;
+    }
+
+    var data = await tryExtractPage(tab.id);
+    var denied = false;
+    if (!data && originPattern(tab.url || "")) {
+      // activeTab 授权可能没覆盖到这个标签页（例如侧边栏是在别的标签页打开的），
+      // 按域名申请一次权限再重试。
+      var granted = await ensureHostPermission(tab.url);
+      if (granted) {
+        data = await tryExtractPage(tab.id);
+      } else {
+        denied = true;
+      }
+    }
+    if (!data) {
+      if (denied) {
+        toast("需要授权才能读取这个页面，弹窗时点「允许」再试。");
+      } else if (!tab.url) {
+        toast("读不到当前页面：点一下工具栏的插件图标打开侧边栏再试，或在弹窗里允许读取该页面。");
+      } else {
+        toast("这个页面读不了（可能是 PDF、应用商店或受保护页面），换个普通网页再试。");
+      }
+      return;
+    }
+
+    if (kind === "selection") {
+      var sel = cleanPageText(data.selection, PAGE_TEXT_LIMIT);
+      if (!sel.text) {
+        toast("还没有选中文字：先在页面上选中一段，再点「引用选中」。");
+        return;
+      }
+      setPendingAttachment({
+        kind: "selection",
+        title: data.title || "",
+        url: data.url || tab.url || "",
+        text: sel.text,
+        truncated: sel.truncated
+      });
+      toast("已引用选中文字（" + sel.text.length + " 字），发送时一起发给群成员。");
+    } else {
+      var cleaned = cleanPageText(data.text, PAGE_TEXT_LIMIT);
+      if (!cleaned.text) {
+        toast("这个页面没读到正文文字（可能是图片或画布页面，图片里的字读不出来）。");
+        return;
+      }
+      setPendingAttachment({
+        kind: "page",
+        title: data.title || "",
+        url: data.url || tab.url || "",
+        text: cleaned.text,
+        truncated: cleaned.truncated
+      });
+      toast("已引用页面《" + (data.title || "无标题") + "》，发送时一起发给群成员。");
+    }
+    $("inputBox").focus();
+  } finally {
+    quotingInProgress = false;
+    updateQuoteButtons();
+  }
 }
 
 // ---------- 视图切换 ----------
@@ -1567,6 +1865,13 @@ function bindEvents() {
 
   $("btnSend").addEventListener("click", sendMessage);
   $("btnStop").addEventListener("click", stopAll);
+  $("btnQuotePage").addEventListener("click", function () { quoteCurrentPage("page"); });
+  $("btnQuoteSelection").addEventListener("click", function () { quoteCurrentPage("selection"); });
+  $("btnRemoveAttachment").addEventListener("click", function () {
+    pendingAttachment = null;
+    renderAttachmentChip();
+    $("inputBox").focus();
+  });
 
   input.addEventListener("input", showMentionPopup);
   input.addEventListener("click", showMentionPopup);
@@ -1703,6 +2008,14 @@ if (typeof module !== "undefined" && module.exports) {
     uniqueMemberName: uniqueMemberName,
     memberFromModel: memberFromModel,
     parseTargetMembers: parseTargetMembers,
+    PAGE_TEXT_LIMIT: PAGE_TEXT_LIMIT,
+    cleanPageText: cleanPageText,
+    classifyPageUrl: classifyPageUrl,
+    formatAttachmentBlock: formatAttachmentBlock,
+    defaultQuotePrompt: defaultQuotePrompt,
+    composeUserContent: composeUserContent,
+    attachmentChipLabel: attachmentChipLabel,
+    originPattern: originPattern,
     migrateV1Members: migrateV1Members,
     seedData: seedData,
     parseImportData: parseImportData,

@@ -24,6 +24,15 @@
 
     <footer class="composer">
       <div id="mentionPopup" class="mention-popup hidden"></div>
+      <div class="composer-tools">
+        <button id="btnQuotePage" class="btn btn-small btn-tool" type="button" title="读取当前标签页的标题和正文，附到下一条消息里">📄 引用页面</button>
+        <button id="btnQuoteSelection" class="btn btn-small btn-tool" type="button" title="读取你在页面上选中的文字，附到下一条消息里">✂️ 引用选中</button>
+        <span class="composer-tools-hint">点按钮才读取页面，内容只发给你配置的网关</span>
+      </div>
+      <div id="attachmentChip" class="attachment-chip hidden">
+        <span id="attachmentLabel" class="attachment-label"></span>
+        <button id="btnRemoveAttachment" class="attachment-remove" type="button" title="移除引用">×</button>
+      </div>
       <div class="composer-row">
         <textarea id="inputBox" rows="2" placeholder="发消息… 输入 @ 可以点名某个人，或 @所有人"></textarea>
         <div class="composer-btns">
@@ -31,7 +40,7 @@
           <button id="btnSend" class="btn btn-primary" type="button">发送</button>
         </div>
       </div>
-      <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 不 @ 任何人时所有启用成员都会回复</div>
+      <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 不 @ 任何人时所有启用成员都会回复 · 可引用当前页面一起讨论</div>
     </footer>
   </div>
 
@@ -63,6 +72,7 @@
 
       <p class="note privacy-note">
         隐私说明：API 密钥只保存在这台电脑的浏览器本地存储里；发消息时由浏览器直接请求你配置的网关接口，不经过任何第三方服务器。
+        「引用页面 / 引用选中」只在你点按钮时读取当前标签页，读到的内容只随消息发给你配置的网关。
       </p>
     </main>
   </div>

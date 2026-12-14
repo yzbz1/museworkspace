@@ -8,6 +8,8 @@
 
 先把压缩包解压到一个固定文件夹（装好后不要删、不要改名，浏览器会一直从这个文件夹加载）。
 
+> 源码全是文本文件（图标已内嵌在代码里，没有图片文件），内网环境把这几个文件拷到一个文件夹里就能装：`manifest.json`、`background.js`、`sidepanel.html`、`sidepanel.css`、`sidepanel.js`（`README.md` 可有可无）。
+
 ### Chrome
 
 1. 地址栏输入 `chrome://extensions` 打开扩展管理页。

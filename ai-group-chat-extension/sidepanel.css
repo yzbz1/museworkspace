@@ -470,3 +470,84 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   text-align: center;
   box-shadow: var(--shadow);
 }
+
+/* ---------- 设置分组（网关 / 成员） ---------- */
+
+.settings-group-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 16px 0 8px;
+}
+.settings-group-title:first-child { margin-top: 2px; }
+.section-note { margin: 0 0 10px; }
+
+.list-empty {
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 14px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* ---------- 网关模型列表 ---------- */
+
+.manual-model-field { margin-top: 12px; }
+
+.search-input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+  outline: none;
+  margin-top: 12px;
+}
+.search-input:focus { border-color: var(--accent); }
+
+.gw-model-list {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.gw-model-list:empty { display: none; }
+
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.model-row:last-child { border-bottom: none; }
+.model-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-row .icon-btn { font-size: 13px; width: 26px; height: 26px; flex: none; }
+.model-row .btn-small { flex: none; padding: 4px 9px; font-size: 12px; }
+
+.source-tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: var(--surface);
+}
+.source-tag.manual {
+  color: var(--accent);
+  border-color: var(--accent);
+}

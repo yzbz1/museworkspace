@@ -14,7 +14,7 @@
         <div class="group-title">AI 群聊</div>
         <div class="header-actions">
           <button id="btnClear" class="icon-btn" title="清空聊天记录" type="button">🗑</button>
-          <button id="btnSettings" class="icon-btn" title="设置成员与模型" type="button">⚙️</button>
+          <button id="btnSettings" class="icon-btn" title="设置网关、模型与成员" type="button">⚙️</button>
         </div>
       </div>
       <div id="memberRow" class="member-row" title="点击头像可以 @ 他"></div>
@@ -39,9 +39,15 @@
   <div id="settingsView" class="view hidden">
     <header class="sub-header">
       <button id="btnBack" class="icon-btn" title="返回群聊" type="button">←</button>
-      <div class="sub-title">设置 · 成员与模型</div>
+      <div class="sub-title">设置 · 网关与成员</div>
     </header>
     <main class="settings-body">
+      <div class="settings-group-title">网关</div>
+      <p class="note section-note">一个网关配一次地址和密钥，下面挂多个模型；成员从网关里选模型，不用重复填。</p>
+      <div id="gatewayList" class="member-list"></div>
+      <button id="btnAddGateway" class="btn btn-primary btn-block" type="button">＋ 添加网关</button>
+
+      <div class="settings-group-title">成员</div>
       <div id="memberList" class="member-list"></div>
       <button id="btnAddMember" class="btn btn-primary btn-block" type="button">＋ 添加成员</button>
 
@@ -52,20 +58,114 @@
           <button id="btnImport" class="btn" type="button">导入配置</button>
           <input id="importFile" type="file" accept=".json,application/json" class="hidden">
         </div>
-        <p class="note">导出的文件包含 API 密钥，请妥善保管，不要发给别人。</p>
+        <p class="note">导出的文件包含 API 密钥，请妥善保管，不要发给别人。旧版（1.0）导出的配置也能导入，会自动迁移。</p>
       </div>
 
       <p class="note privacy-note">
-        隐私说明：API 密钥只保存在这台电脑的浏览器本地存储里；发消息时由浏览器直接请求你配置的服务商接口，不经过任何第三方服务器。
+        隐私说明：API 密钥只保存在这台电脑的浏览器本地存储里；发消息时由浏览器直接请求你配置的网关接口，不经过任何第三方服务器。
       </p>
     </main>
   </div>
 
-  <!-- ======== 成员编辑视图 ======== -->
-  <div id="editView" class="view hidden">
+  <!-- ======== 网关编辑视图 ======== -->
+  <div id="gatewayEditView" class="view hidden">
     <header class="sub-header">
-      <button id="btnCancelEdit" class="icon-btn" title="返回设置" type="button">←</button>
-      <div id="editTitle" class="sub-title">编辑成员</div>
+      <button id="btnCancelGateway" class="icon-btn" title="返回设置" type="button">←</button>
+      <div id="gatewayEditTitle" class="sub-title">编辑网关</div>
+    </header>
+    <main class="settings-body">
+      <div class="settings-section">
+        <div class="settings-section-title">网关</div>
+        <div class="radio-row">
+          <label class="radio-label">
+            <input id="gwModePreset" type="radio" name="gatewayMode" value="preset" checked>
+            内置提供商
+          </label>
+          <label class="radio-label">
+            <input id="gwModeCustom" type="radio" name="gatewayMode" value="custom">
+            自定义网关
+          </label>
+        </div>
+
+        <div id="gwPresetSection">
+          <label class="field">
+            <span class="field-label">提供商</span>
+            <select id="fGwPreset"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Base URL（接口地址）</span>
+            <input id="gwPresetBaseUrl" type="text" readonly>
+          </label>
+          <p id="gwPresetNote" class="note"></p>
+        </div>
+
+        <div id="gwCustomSection" class="hidden">
+          <label class="field">
+            <span class="field-label">Provider ID（小写字母、数字、连字符）</span>
+            <input id="fGwProviderId" type="text" placeholder="例如：company-gateway" maxlength="40">
+          </label>
+          <label class="field">
+            <span class="field-label">Base URL（接口地址，内网 http 地址也可以）</span>
+            <input id="fGwBaseUrl" type="text" placeholder="https://example.com/v1 或 http://内网地址:端口/v1">
+          </label>
+          <label class="field">
+            <span class="field-label">API 协议</span>
+            <select id="fGwProtocol">
+              <option value="openai-completions" selected>OpenAI Chat Completions</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">显示名称</span>
+          <input id="fGwName" type="text" placeholder="例如：公司内网网关" maxlength="40">
+        </label>
+
+        <label class="field">
+          <span class="field-label">API 密钥</span>
+          <span class="key-row">
+            <input id="fGwApiKey" type="password" placeholder="sk-…" autocomplete="off">
+            <button id="btnGwToggleKey" class="btn btn-small" type="button">显示</button>
+          </span>
+        </label>
+
+        <div class="btn-row">
+          <button id="btnGwTest" class="btn" type="button">测试连接</button>
+        </div>
+        <p id="gwTestResult" class="note"></p>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">模型</div>
+        <div class="btn-row">
+          <button id="btnGwFetchModels" class="btn" type="button">获取可用模型</button>
+        </div>
+        <p class="note">「获取可用模型」会请求网关的 /models 接口，把返回的模型合并进下面的列表。</p>
+
+        <label class="field manual-model-field">
+          <span class="field-label">手动添加模型名称</span>
+          <span class="key-row">
+            <input id="fManualModel" type="text" placeholder="网关里隐藏的模型，填模型名称自己加">
+            <button id="btnAddManualModel" class="btn btn-small" type="button">添加</button>
+          </span>
+        </label>
+        <p class="note">有些模型在网关的模型列表里是隐藏的、获取不到，在这里填名称手动加进来，一样能用。</p>
+
+        <input id="gwModelSearch" class="search-input" type="text" placeholder="搜索下面的模型…">
+        <div id="gwModelList" class="gw-model-list"></div>
+        <p id="gwModelCount" class="note"></p>
+      </div>
+
+      <p id="gwEditError" class="error-text hidden"></p>
+      <button id="btnSaveGateway" class="btn btn-primary btn-block" type="button">保存网关（立即生效）</button>
+    </main>
+  </div>
+
+  <!-- ======== 成员编辑视图 ======== -->
+  <div id="memberEditView" class="view hidden">
+    <header class="sub-header">
+      <button id="btnCancelMember" class="icon-btn" title="返回设置" type="button">←</button>
+      <div id="memberEditTitle" class="sub-title">编辑成员</div>
     </header>
     <main class="settings-body">
       <label class="field">
@@ -94,75 +194,20 @@
       </label>
 
       <div class="settings-section">
-        <div class="settings-section-title">模型提供商</div>
-        <div class="radio-row">
-          <label class="radio-label">
-            <input id="modePreset" type="radio" name="providerMode" value="preset" checked>
-            内置提供商
-          </label>
-          <label class="radio-label">
-            <input id="modeCustom" type="radio" name="providerMode" value="custom">
-            自定义模型 API
-          </label>
-        </div>
-
-        <div id="presetSection">
-          <label class="field">
-            <span class="field-label">提供商</span>
-            <select id="fPreset"></select>
-          </label>
-          <label class="field">
-            <span class="field-label">Base URL（接口地址）</span>
-            <input id="presetBaseUrl" type="text" readonly>
-          </label>
-          <p id="presetNote" class="note"></p>
-        </div>
-
-        <div id="customSection" class="hidden">
-          <label class="field">
-            <span class="field-label">Provider ID（小写字母、数字、连字符）</span>
-            <input id="fProviderId" type="text" placeholder="例如：my-provider" maxlength="40">
-          </label>
-          <label class="field">
-            <span class="field-label">显示名称</span>
-            <input id="fProviderName" type="text" placeholder="例如：我的中转站" maxlength="40">
-          </label>
-          <label class="field">
-            <span class="field-label">Base URL（接口地址）</span>
-            <input id="fBaseUrl" type="text" placeholder="https://example.com/v1">
-          </label>
-          <label class="field">
-            <span class="field-label">API 协议</span>
-            <select id="fProtocol">
-              <option value="openai-chat" selected>OpenAI Chat Completions</option>
-            </select>
-          </label>
-        </div>
-
+        <div class="settings-section-title">网关与模型</div>
         <label class="field">
-          <span class="field-label">API 密钥</span>
-          <span class="key-row">
-            <input id="fApiKey" type="password" placeholder="sk-…" autocomplete="off">
-            <button id="btnToggleKey" class="btn btn-small" type="button">显示</button>
-          </span>
+          <span class="field-label">网关</span>
+          <select id="fMemberGateway"></select>
         </label>
-
         <label class="field">
           <span class="field-label">模型</span>
-          <span class="key-row">
-            <input id="fModel" type="text" placeholder="模型 ID，例如 deepseek-chat">
-            <button id="btnFetchModels" class="btn btn-small" type="button">获取可用模型</button>
-          </span>
+          <select id="fMemberModel"></select>
         </label>
-        <div id="modelListWrap" class="model-list-wrap hidden">
-          <input id="modelSearch" type="text" placeholder="搜索模型…">
-          <div id="modelOptions" class="model-options"></div>
-        </div>
-
-        <div class="btn-row">
-          <button id="btnTest" class="btn" type="button">测试连接</button>
-        </div>
-        <p id="testResult" class="note"></p>
+        <label class="field hidden" id="manualModelField">
+          <span class="field-label">手动填写模型名称</span>
+          <input id="fMemberModelManual" type="text" placeholder="网关里隐藏的模型，填模型名称">
+        </label>
+        <p class="note">模型列表来自所选网关；列表里没有的隐藏模型，选「手动填写模型名称」自己填，保存时会自动加进该网关的模型列表。</p>
       </div>
 
       <label class="field">
@@ -170,7 +215,7 @@
         <input id="fTemperature" type="range" min="0" max="1.5" step="0.1" value="0.7">
       </label>
 
-      <p id="editError" class="error-text hidden"></p>
+      <p id="memberEditError" class="error-text hidden"></p>
       <button id="btnSaveMember" class="btn btn-primary btn-block" type="button">保存（立即生效）</button>
     </main>
   </div>

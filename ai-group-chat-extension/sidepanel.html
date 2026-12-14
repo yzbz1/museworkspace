@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI 群聊</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <!-- ======== 聊天视图 ======== -->
+  <div id="chatView" class="view">
+    <header class="chat-header">
+      <div class="header-top">
+        <div class="group-title">AI 群聊</div>
+        <div class="header-actions">
+          <button id="btnClear" class="icon-btn" title="清空聊天记录" type="button">🗑</button>
+          <button id="btnSettings" class="icon-btn" title="设置成员与模型" type="button">⚙️</button>
+        </div>
+      </div>
+      <div id="memberRow" class="member-row" title="点击头像可以 @ 他"></div>
+    </header>
+
+    <main id="messages" class="messages"></main>
+
+    <footer class="composer">
+      <div id="mentionPopup" class="mention-popup hidden"></div>
+      <div class="composer-row">
+        <textarea id="inputBox" rows="2" placeholder="发消息… 输入 @ 可以点名某个人，或 @所有人"></textarea>
+        <div class="composer-btns">
+          <button id="btnStop" class="btn btn-stop hidden" type="button">停止</button>
+          <button id="btnSend" class="btn btn-primary" type="button">发送</button>
+        </div>
+      </div>
+      <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 不 @ 任何人时所有启用成员都会回复</div>
+    </footer>
+  </div>
+
+  <!-- ======== 设置视图 ======== -->
+  <div id="settingsView" class="view hidden">
+    <header class="sub-header">
+      <button id="btnBack" class="icon-btn" title="返回群聊" type="button">←</button>
+      <div class="sub-title">设置 · 成员与模型</div>
+    </header>
+    <main class="settings-body">
+      <div id="memberList" class="member-list"></div>
+      <button id="btnAddMember" class="btn btn-primary btn-block" type="button">＋ 添加成员</button>
+
+      <div class="settings-section">
+        <div class="settings-section-title">配置备份</div>
+        <div class="btn-row">
+          <button id="btnExport" class="btn" type="button">导出配置</button>
+          <button id="btnImport" class="btn" type="button">导入配置</button>
+          <input id="importFile" type="file" accept=".json,application/json" class="hidden">
+        </div>
+        <p class="note">导出的文件包含 API 密钥，请妥善保管，不要发给别人。</p>
+      </div>
+
+      <p class="note privacy-note">
+        隐私说明：API 密钥只保存在这台电脑的浏览器本地存储里；发消息时由浏览器直接请求你配置的服务商接口，不经过任何第三方服务器。
+      </p>
+    </main>
+  </div>
+
+  <!-- ======== 成员编辑视图 ======== -->
+  <div id="editView" class="view hidden">
+    <header class="sub-header">
+      <button id="btnCancelEdit" class="icon-btn" title="返回设置" type="button">←</button>
+      <div id="editTitle" class="sub-title">编辑成员</div>
+    </header>
+    <main class="settings-body">
+      <label class="field">
+        <span class="field-label">成员名字</span>
+        <input id="fName" type="text" placeholder="例如：DeepSeek" maxlength="24">
+      </label>
+
+      <div class="field-row">
+        <label class="field field-grow">
+          <span class="field-label">头像（填一个 emoji）</span>
+          <input id="fEmoji" type="text" placeholder="🤖" maxlength="4">
+        </label>
+        <label class="field">
+          <span class="field-label">颜色</span>
+          <input id="fColor" type="color" value="#4f7cff">
+        </label>
+        <label class="field field-check">
+          <span class="field-label">启用</span>
+          <input id="fEnabled" type="checkbox" checked>
+        </label>
+      </div>
+
+      <label class="field">
+        <span class="field-label">角色设定</span>
+        <textarea id="fPersona" rows="3" placeholder="例如：你是一个简洁直接的助手，擅长写代码和排查问题。"></textarea>
+      </label>
+
+      <div class="settings-section">
+        <div class="settings-section-title">模型提供商</div>
+        <div class="radio-row">
+          <label class="radio-label">
+            <input id="modePreset" type="radio" name="providerMode" value="preset" checked>
+            内置提供商
+          </label>
+          <label class="radio-label">
+            <input id="modeCustom" type="radio" name="providerMode" value="custom">
+            自定义模型 API
+          </label>
+        </div>
+
+        <div id="presetSection">
+          <label class="field">
+            <span class="field-label">提供商</span>
+            <select id="fPreset"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Base URL（接口地址）</span>
+            <input id="presetBaseUrl" type="text" readonly>
+          </label>
+          <p id="presetNote" class="note"></p>
+        </div>
+
+        <div id="customSection" class="hidden">
+          <label class="field">
+            <span class="field-label">Provider ID（小写字母、数字、连字符）</span>
+            <input id="fProviderId" type="text" placeholder="例如：my-provider" maxlength="40">
+          </label>
+          <label class="field">
+            <span class="field-label">显示名称</span>
+            <input id="fProviderName" type="text" placeholder="例如：我的中转站" maxlength="40">
+          </label>
+          <label class="field">
+            <span class="field-label">Base URL（接口地址）</span>
+            <input id="fBaseUrl" type="text" placeholder="https://example.com/v1">
+          </label>
+          <label class="field">
+            <span class="field-label">API 协议</span>
+            <select id="fProtocol">
+              <option value="openai-chat" selected>OpenAI Chat Completions</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">API 密钥</span>
+          <span class="key-row">
+            <input id="fApiKey" type="password" placeholder="sk-…" autocomplete="off">
+            <button id="btnToggleKey" class="btn btn-small" type="button">显示</button>
+          </span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">模型</span>
+          <span class="key-row">
+            <input id="fModel" type="text" placeholder="模型 ID，例如 deepseek-chat">
+            <button id="btnFetchModels" class="btn btn-small" type="button">获取可用模型</button>
+          </span>
+        </label>
+        <div id="modelListWrap" class="model-list-wrap hidden">
+          <input id="modelSearch" type="text" placeholder="搜索模型…">
+          <div id="modelOptions" class="model-options"></div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnTest" class="btn" type="button">测试连接</button>
+        </div>
+        <p id="testResult" class="note"></p>
+      </div>
+
+      <label class="field">
+        <span class="field-label">温度（随机性）<span id="tempValue" class="temp-value">0.7</span></span>
+        <input id="fTemperature" type="range" min="0" max="1.5" step="0.1" value="0.7">
+      </label>
+
+      <p id="editError" class="error-text hidden"></p>
+      <button id="btnSaveMember" class="btn btn-primary btn-block" type="button">保存（立即生效）</button>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

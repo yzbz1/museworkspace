@@ -1,7 +1,10 @@
 "use strict";
 
 /* AI 群聊 —— 侧边栏逻辑
- * 群聊：@某个人只叫他，@所有人或不 @ 则所有启用成员一起回（并行流式）。
+ * 群聊回复模式（设置里可选，默认「被 @ 再答复」）：@某个人只叫他，
+ * @所有人全员回，不 @ 只发消息没人回；也可切「默认全员答复」或「全员静默」。
+ * 多人回复默认依次进行，后答的成员看得到先答者的回答，避免重复。
+ * 群里消息可以引用回复（悬停气泡点「引用」），再 @ 某个人问他。
  * 配置以网关为单位（参考 DeepSeek Harness 的设置方式）：一个网关配一次
  * Base URL + 密钥，下面挂多个模型（「获取可用模型」从接口拉，隐藏模型可
  * 手动添加名称）；群成员按模型拉，每个成员对应某个网关下的一个模型。
@@ -104,20 +107,98 @@ function memberFromModel(gateway, modelId, existingMembers) {
   };
 }
 
-// ---------- 纯逻辑：@ 解析 ----------
+// ---------- 纯逻辑：@ 解析与回复模式 ----------
+// 回复模式 replyMode：
+//   "mention" 被 @ 再答复（默认）：@某人只叫他，@所有人全员回，不 @ 没人回
+//   "all"     默认全员答复：不 @ 或 @所有人全员回，@某人只叫他
+//   "silent"  全员静默：谁都不回（只发消息，不触发网关请求）
+// 多人回复 multiReply："sequential" 依次回复（默认）/ "parallel" 并行回复
+function defaultChatSettings() {
+  return { replyMode: "mention", multiReply: "sequential" };
+}
+
+function normalizeChatSettings(raw) {
+  var out = defaultChatSettings();
+  if (raw && typeof raw === "object") {
+    if (["mention", "all", "silent"].indexOf(raw.replyMode) !== -1) {
+      out.replyMode = raw.replyMode;
+    }
+    if (["sequential", "parallel"].indexOf(raw.multiReply) !== -1) {
+      out.multiReply = raw.multiReply;
+    }
+  }
+  return out;
+}
+
 function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function parseTargetMembers(text, memberList) {
+// 解析文本里的 @：all 是否 @所有人；targets 被 @ 的启用成员（按成员列表顺序）。
+// 名字后面必须跟空白/标点/结尾，避免 @AI助手 误触发成员「AI」、邮箱误触发。
+function parseMentions(text, memberList) {
   var enabled = (memberList || []).filter(function (m) { return m.enabled; });
-  if (/@所有人(?=[\s，。！？、:：]|$)/.test(text)) return enabled;
-  var sorted = enabled.slice().sort(function (a, b) { return b.name.length - a.name.length; });
-  var targets = sorted.filter(function (m) {
+  var all = /@所有人(?=[\s，。！？、:：]|$)/.test(text);
+  var targets = enabled.filter(function (m) {
     var re = new RegExp("@" + escapeRegExp(m.name) + "(?=[\\s，。！？、:：]|$)");
     return re.test(text);
   });
-  return targets.length ? targets : enabled;
+  return { all: all, targets: targets, enabled: enabled };
+}
+
+// 被 @ 到但未启用的成员（用于给用户一个提示，而不是默默没人回）
+function findDisabledMention(text, memberList) {
+  var disabled = (memberList || []).filter(function (m) { return !m.enabled; });
+  for (var i = 0; i < disabled.length; i++) {
+    var re = new RegExp("@" + escapeRegExp(disabled[i].name) + "(?=[\\s，。！？、:：]|$)");
+    if (re.test(text)) return disabled[i];
+  }
+  return null;
+}
+
+// 决定这条消息由谁回复。返回 {targets, reason}，
+// reason: "all" | "mention" | "no-mention" | "silent"
+function resolveReplyTargets(text, memberList, settings) {
+  var mode = normalizeChatSettings(settings).replyMode;
+  var parsed = parseMentions(text, memberList);
+  if (mode === "silent") return { targets: [], reason: "silent" };
+  if (parsed.all) return { targets: parsed.enabled, reason: "all" };
+  if (parsed.targets.length) return { targets: parsed.targets, reason: "mention" };
+  if (mode === "all") return { targets: parsed.enabled, reason: "all" };
+  return { targets: [], reason: "no-mention" };
+}
+
+// 旧行为（不 @ 全员回），保留给兼容与测试对照
+function parseTargetMembers(text, memberList) {
+  return resolveReplyTargets(text, memberList, { replyMode: "all" }).targets;
+}
+
+// ---------- 纯逻辑：防重复的系统指令 ----------
+var ANTI_REPEAT_GENERAL =
+  "回答前先看群聊记录里有没有其他成员答过同样的问题，答过就不要原样重复，只补充遗漏或纠正错误。";
+
+function sequentialInstruction(priorReplyNames) {
+  var names = (priorReplyNames || []).filter(Boolean);
+  if (!names.length) return "";
+  return "群里已有成员（" + names.join("、") + "）回答了这个问题，先看他们的回答，" +
+    "不要重复相同内容；只补充遗漏、纠正错误或给出不同看法；" +
+    "如果已经答得很完整，可以简短表示认同并只补一点。";
+}
+
+// member: 当前成员；allMembers: 全部成员；priorReplyNames: 本轮先答成员名字（依次回复时）
+function buildSystemPrompt(member, allMembers, priorReplyNames) {
+  var others = (allMembers || [])
+    .filter(function (m) { return m.id !== member.id; })
+    .map(function (m) { return m.name; });
+  var system =
+    (member.persona || "你是一个乐于助人的 AI 助手。") +
+    "\n\n你正在一个 AI 群聊里，群主是用户" +
+    (others.length ? "，其他成员有：" + others.join("、") : "") +
+    "。请以你自己的身份（" + member.name + "）简洁回复，不要扮演其他成员，不要加名字前缀，直接说内容。" +
+    "\n" + ANTI_REPEAT_GENERAL;
+  var seq = sequentialInstruction(priorReplyNames);
+  if (seq) system += "\n" + seq;
+  return system;
 }
 
 // ---------- 纯逻辑：引用当前页面 / 选中文字 ----------
@@ -189,11 +270,75 @@ function defaultQuotePrompt(attachment) {
     : "请看这篇页面内容。";
 }
 
-// 模型实际收到的用户消息：用户打的字 + 引用块；没打字时用默认提示。
-function composeUserContent(userText, attachment) {
+// ---------- 纯逻辑：引用群聊消息 ----------
+var QUOTE_TEXT_LIMIT = 8000;
+var QUOTE_EXCERPT_LIMIT = 60;
+
+function quoteExcerpt(text) {
+  var flat = String(text || "").replace(/\s+/g, " ").trim();
+  if (flat.length > QUOTE_EXCERPT_LIMIT) {
+    return flat.slice(0, QUOTE_EXCERPT_LIMIT) + "…";
+  }
+  return flat;
+}
+
+// 从一条群聊记录生成引用对象；作者名做快照，之后改名/删成员也不影响。
+// 带页面引用的用户消息只引他打的字（附一行页面说明），不把整页正文再塞一遍。
+function makeQuote(entry) {
+  if (!entry) return null;
+  var author = entry.role === "user" ? "群主" : String(entry.name || "成员");
+  var base = typeof entry.displayText === "string" && entry.displayText
+    ? entry.displayText
+    : String(entry.text || "");
+  if (entry.attachment) {
+    base += "\n（附带" + attachmentChipLabel(entry.attachment) + "）";
+  }
+  if (entry.quote && entry.quote.author) {
+    base += "\n（这条消息引用了 " + entry.quote.author + " 的消息）";
+  }
+  base = base.trim();
+  var truncated = base.length > QUOTE_TEXT_LIMIT;
+  var text = truncated ? base.slice(0, QUOTE_TEXT_LIMIT) : base;
+  return {
+    author: author,
+    text: text,
+    excerpt: quoteExcerpt(base),
+    truncated: truncated
+  };
+}
+
+// 发给模型的引用块
+function formatQuoteBlock(quote) {
+  if (!quote) return "";
+  var tail = quote.truncated
+    ? "\n（引用内容较长，以上为前 " + QUOTE_TEXT_LIMIT + " 字，已截断）"
+    : "";
+  return "【引用 " + quote.author + " 的消息】\n" + String(quote.text || "") + tail;
+}
+
+// 附件条文案：引用 GPT 的消息：<摘录…>
+function quoteChipLabel(quote) {
+  if (!quote) return "";
+  return "引用 " + quote.author + " 的消息：" + (quote.excerpt || quoteExcerpt(quote.text));
+}
+
+// 模型实际收到的用户消息：用户打的字 + 引用消息块 + 页面引用块；
+// 没打字时用默认提示。quote 与页面 attachment 可以同时存在。
+function composeUserContent(userText, attachment, quote) {
   var text = String(userText || "").trim();
-  if (!attachment) return text;
-  return (text || defaultQuotePrompt(attachment)) + "\n\n" + formatAttachmentBlock(attachment);
+  if (!attachment && !quote) return text;
+  var head = text;
+  if (!head) {
+    head = quote && attachment
+      ? "请看引用的消息和页面内容。"
+      : quote
+        ? "请看这条引用的消息。"
+        : defaultQuotePrompt(attachment);
+  }
+  var parts = [head];
+  if (quote) parts.push(formatQuoteBlock(quote));
+  if (attachment) parts.push(formatAttachmentBlock(attachment));
+  return parts.join("\n\n");
 }
 
 // 附件条 / 气泡里引用行的文案。attachment 可带 chars（历史记录里只存字数不存全文）。
@@ -312,16 +457,19 @@ function seedData() {
 var SCHEMA_VERSION = 2;
 var gateways = [];
 var members = [];
-var messages = []; // {role:"user"|"member", memberId, name, text, time, error?}
+var messages = []; // {role:"user"|"member", memberId, name, text, time, error?, displayText?, attachment?, quote?}
+var chatSettings = defaultChatSettings(); // {replyMode, multiReply}
 var editingMemberId = null;
 var editingGatewayId = null;
 var gwDraftModels = []; // 网关编辑中的模型列表工作副本
 var port = null;
 var requestSeq = 0;
-var pendingChats = new Map();   // requestId -> {member, bubbleEl, wrapEl, text, raf}
+var pendingChats = new Map();   // requestId -> {member, bubbleEl, wrapEl, text, raf, onDone}
 var pendingCalls = new Map();   // requestId -> {resolve}（获取模型 / 测试连接）
 var mentionState = { open: false, items: [], active: 0, start: -1 };
 var pendingAttachment = null; // 待发送的页面引用 {kind, title, url, text, truncated}，发送后清空
+var pendingQuote = null;      // 待发送的消息引用 {author, text, excerpt, truncated}，发送后清空
+var replyQueue = null;        // 依次回复队列 {cancelled, waitingWraps:[el]}，无队列时为 null
 
 var $ = function (id) { return document.getElementById(id); };
 
@@ -430,7 +578,8 @@ function saveState() {
     schemaVersion: SCHEMA_VERSION,
     gateways: gateways,
     members: members,
-    messages: messages.slice(-200)
+    messages: messages.slice(-200),
+    chatSettings: chatSettings
   });
 }
 
@@ -441,9 +590,13 @@ function isV1Member(m) {
 
 function loadState() {
   return new Promise(function (resolve) {
-    chrome.storage.local.get(["schemaVersion", "gateways", "members", "messages"], function (data) {
+    chrome.storage.local.get(
+      ["schemaVersion", "gateways", "members", "messages", "chatSettings"],
+      function (data) {
       data = data || {};
       messages = Array.isArray(data.messages) ? data.messages : [];
+      // 回复模式：老用户没有这个字段时用新默认（被 @ 再答复 + 依次回复）
+      chatSettings = normalizeChatSettings(data.chatSettings);
 
       if (data.schemaVersion === SCHEMA_VERSION &&
           Array.isArray(data.gateways) && Array.isArray(data.members)) {
@@ -475,7 +628,8 @@ function ensurePort() {
   port.onMessage.addListener(onPortMessage);
   port.onDisconnect.addListener(function () {
     port = null;
-    // 通道断了，还在等的回复统一报错收尾
+    // 通道断了：取消依次回复队列里还没轮到的成员，正在等的回复统一报错收尾
+    cancelReplyQueue();
     pendingChats.forEach(function (p, requestId) {
       finishChat(requestId, null, "和扩展后台的连接中断了，请重试。");
     });
@@ -618,18 +772,34 @@ function messageEl(entry) {
   timeEl.textContent = formatTime(entry.time || Date.now());
   meta.appendChild(nameEl);
   meta.appendChild(timeEl);
+  if (!entry.error) meta.appendChild(quoteButtonEl(entry));
   main.appendChild(meta);
 
   var bubble = document.createElement("div");
   bubble.className = "bubble" + (entry.error ? " error" : "");
-  if (entry.attachment) {
-    // 带页面引用的消息：气泡里只显示紧凑引用行 + 用户打的字，
-    // 引用全文在 entry.text 里（发给模型、存历史），不在气泡里刷屏。
-    var ref = document.createElement("div");
-    ref.className = "quote-ref";
-    ref.textContent = "📎 " + attachmentChipLabel(entry.attachment);
-    if (entry.attachment.url) ref.title = entry.attachment.url;
-    bubble.appendChild(ref);
+  if (entry.quote || entry.attachment) {
+    // 带引用的消息：气泡里只显示紧凑引用块 + 用户打的字，
+    // 全文在 entry.text 里（发给模型、存历史），不在气泡里刷屏。
+    if (entry.quote) {
+      var qBlock = document.createElement("div");
+      qBlock.className = "quote-block";
+      var qAuthor = document.createElement("div");
+      qAuthor.className = "quote-block-author";
+      qAuthor.textContent = "引用 " + entry.quote.author + " 的消息";
+      var qText = document.createElement("div");
+      qText.className = "quote-block-text";
+      qText.textContent = entry.quote.excerpt || quoteExcerpt(entry.quote.text);
+      qBlock.appendChild(qAuthor);
+      qBlock.appendChild(qText);
+      bubble.appendChild(qBlock);
+    }
+    if (entry.attachment) {
+      var ref = document.createElement("div");
+      ref.className = "quote-ref";
+      ref.textContent = "📎 " + attachmentChipLabel(entry.attachment);
+      if (entry.attachment.url) ref.title = entry.attachment.url;
+      bubble.appendChild(ref);
+    }
     var bodyEl = document.createElement("div");
     bodyEl.innerHTML = renderMarkdown(entry.displayText || "");
     bubble.appendChild(bodyEl);
@@ -641,6 +811,40 @@ function messageEl(entry) {
   return wrap;
 }
 
+// 气泡上的「引用」按钮：悬停/聚焦时出现，触屏常显（见 CSS）。
+// 点击后把这条消息设为待引用，再 @ 某个人问他。
+function quoteButtonEl(entry) {
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-quote-btn";
+  btn.textContent = "引用";
+  btn.title = "引用这条消息回复";
+  btn.addEventListener("click", function () {
+    var quote = makeQuote(entry);
+    if (!quote || !quote.text) {
+      toast("这条消息没有可引用的文字");
+      return;
+    }
+    pendingQuote = quote;
+    renderQuoteChip();
+    toast("已引用 " + quote.author + " 的消息，@ 某个人问他吧");
+    $("inputBox").focus();
+  });
+  return btn;
+}
+
+function renderQuoteChip() {
+  var chip = $("quoteChip");
+  if (!pendingQuote) {
+    chip.classList.add("hidden");
+    return;
+  }
+  var label = $("quoteLabel");
+  label.textContent = "💬 " + quoteChipLabel(pendingQuote);
+  label.title = pendingQuote.text || "";
+  chip.classList.remove("hidden");
+}
+
 function renderMessages() {
   var box = $("messages");
   box.innerHTML = "";
@@ -649,8 +853,8 @@ function renderMessages() {
     hint.className = "empty-hint";
     hint.innerHTML =
       "群里已经有成员在等了 👋<br>" +
-      "直接发消息，所有启用成员一起回；<br>" +
-      "输入 @ 可以点名某个人，或 @所有人。<br>" +
+      "输入 @ 点名某个人，或 @所有人让大家一起回；<br>" +
+      "不 @ 只发消息、没人回复（设置里可以改回复模式）。<br>" +
       "点右上角 ⚙️ 配置网关和模型（参考 dsh 的设置方式）。";
     box.appendChild(hint);
     return;
@@ -748,15 +952,10 @@ function chooseMention(idx) {
 }
 
 // ---------- 发送与流式回复 ----------
-function buildRequestMessages(member) {
-  var others = members
-    .filter(function (m) { return m.id !== member.id; })
-    .map(function (m) { return m.name; });
-  var system =
-    (member.persona || "你是一个乐于助人的 AI 助手。") +
-    "\n\n你正在一个 AI 群聊里，群主是用户" +
-    (others.length ? "，其他成员有：" + others.join("、") : "") +
-    "。请以你自己的身份（" + member.name + "）简洁回复，不要扮演其他成员，不要加名字前缀，直接说内容。";
+// priorReplyNames：本轮依次回复中先答成员的名字（并行/单人时为空）。
+// 他们的回答此时已在 messages 历史里，后答者看得到，再加上防重复指令。
+function buildRequestMessages(member, priorReplyNames) {
+  var system = buildSystemPrompt(member, members, priorReplyNames);
 
   var history = messages
     .filter(function (e) { return !e.error && e.text; })
@@ -797,118 +996,104 @@ function finishChat(requestId, abortedFlag, errorMessage) {
   if (p.raf) cancelAnimationFrame(p.raf);
 
   var member = p.member;
+  var entry = null;
+  var ok = false;
   if (errorMessage) {
-    var errEntry = memberEntry(member, "⚠️ " + errorMessage, true);
+    entry = memberEntry(member, "⚠️ " + errorMessage, true);
     p.bubbleEl.className = "bubble error";
-    p.bubbleEl.innerHTML = renderMarkdown(errEntry.text);
-    messages.push(errEntry);
+    p.bubbleEl.innerHTML = renderMarkdown(entry.text);
+    messages.push(entry);
   } else if (abortedFlag) {
     if (p.text) {
-      var partial = memberEntry(member, p.text + "\n\n（已停止）", false);
-      p.bubbleEl.innerHTML = renderMarkdown(partial.text);
-      messages.push(partial);
+      entry = memberEntry(member, p.text + "\n\n（已停止）", false);
+      p.bubbleEl.innerHTML = renderMarkdown(entry.text);
+      messages.push(entry);
     } else {
       p.wrapEl.remove();
     }
   } else {
-    var entry = memberEntry(member, p.text, false);
+    entry = memberEntry(member, p.text, false);
     p.bubbleEl.innerHTML = renderMarkdown(entry.text);
     messages.push(entry);
+    ok = !!String(p.text || "").trim();
+  }
+  // 回复完成（非报错）的气泡补上「引用」按钮
+  if (entry && !entry.error && p.metaEl && p.wrapEl.isConnected) {
+    p.metaEl.appendChild(quoteButtonEl(entry));
   }
   messages = messages.slice(-200);
   saveState();
   updateComposerState();
   scrollToBottom();
+  if (p.onDone) p.onDone(ok);
 }
 
 function updateComposerState() {
-  var busy = pendingChats.size > 0;
+  var busy = pendingChats.size > 0 || !!replyQueue;
   $("btnStop").classList.toggle("hidden", !busy);
   $("btnSend").disabled = busy;
 }
 
-async function sendMessage() {
-  var input = $("inputBox");
-  var text = input.value.trim();
-  var attachment = pendingAttachment;
-  if ((!text && !attachment) || pendingChats.size) return;
-
-  var enabled = enabledMembers();
-  if (!enabled.length) {
-    toast("还没有启用任何成员，去设置里打开一个吧");
-    return;
+// 输入框下方的小字提示，随回复模式变化（全员静默时明确提醒）
+function updateComposerHint() {
+  var el = $("composerHint");
+  if (!el) return;
+  if (chatSettings.replyMode === "silent") {
+    el.textContent = "🔇 全员静默中：发消息不会有成员回复（在设置里改回复模式）";
+  } else if (chatSettings.replyMode === "all") {
+    el.textContent = "Enter 发送 · Shift+Enter 换行 · 不 @ 时所有启用成员都会回复 · @某人只叫他";
+  } else {
+    el.textContent = "Enter 发送 · Shift+Enter 换行 · @某人只叫他，@所有人全员回复，不 @ 只发消息";
   }
-  var targets = parseTargetMembers(text, members);
+}
 
-  // 引用随这条消息发出，先消费掉附件条，避免重复发送
-  pendingAttachment = null;
-  renderAttachmentChip();
-
-  // 发送点击是用户手势，趁现在把目标网关的域名权限申请好（同域名只申请一次）
-  var grantByGateway = {};
-  await Promise.all(targets.map(async function (m) {
-    var gw = gatewayById(m.gatewayId);
-    if (!gw) { grantByGateway[m.id] = false; return; }
-    if (!(gw.id in grantByGateway)) {
-      grantByGateway[gw.id] = await ensureHostPermission(gw.baseUrl);
-    }
-    grantByGateway[m.id] = grantByGateway[gw.id];
-  }));
-
-  input.value = "";
-  hideMentionPopup();
-
-  // entry.text 存发给模型的全文（用户的话 + 引用块），后续追问时成员仍看得到；
-  // displayText + attachment 元信息只用于气泡紧凑显示，不重复存引用全文。
-  var userEntry = {
-    role: "user", name: "群主",
-    text: composeUserContent(text, attachment),
-    time: Date.now()
-  };
-  if (attachment) {
-    userEntry.displayText = text || defaultQuotePrompt(attachment);
-    userEntry.attachment = {
-      kind: attachment.kind,
-      title: attachment.title,
-      url: attachment.url,
-      chars: attachment.text.length,
-      truncated: !!attachment.truncated
-    };
-  }
-  messages.push(userEntry);
-  messages = messages.slice(-200);
-  saveState();
-  appendMessageEl(userEntry);
-
-  targets.forEach(function (member) {
-    // 先放一个带打字动画的气泡
-    var wrap = document.createElement("div");
-    wrap.className = "msg";
-    wrap.appendChild(avatarEl(member));
-    var main = document.createElement("div");
-    main.className = "msg-main";
-    var meta = document.createElement("div");
-    meta.className = "msg-meta";
-    var nameEl = document.createElement("span");
-    nameEl.className = "msg-name";
-    nameEl.textContent = member.name;
-    nameEl.style.color = member.color || "";
-    var timeEl = document.createElement("span");
-    timeEl.textContent = formatTime(Date.now());
-    meta.appendChild(nameEl);
-    meta.appendChild(timeEl);
-    main.appendChild(meta);
-    var bubble = document.createElement("div");
-    bubble.className = "bubble";
+// 给某个成员放一个回复气泡（依次回复时先显示等待状态）
+function createReplyBubble(member, waiting) {
+  var wrap = document.createElement("div");
+  wrap.className = "msg";
+  wrap.appendChild(avatarEl(member));
+  var main = document.createElement("div");
+  main.className = "msg-main";
+  var meta = document.createElement("div");
+  meta.className = "msg-meta";
+  var nameEl = document.createElement("span");
+  nameEl.className = "msg-name";
+  nameEl.textContent = member.name;
+  nameEl.style.color = member.color || "";
+  var timeEl = document.createElement("span");
+  timeEl.textContent = formatTime(Date.now());
+  meta.appendChild(nameEl);
+  meta.appendChild(timeEl);
+  main.appendChild(meta);
+  var bubble = document.createElement("div");
+  bubble.className = "bubble";
+  if (waiting) {
+    bubble.innerHTML = '<span class="waiting-note">等待回复…</span>';
+  } else {
     bubble.innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
-    main.appendChild(bubble);
-    wrap.appendChild(main);
-    $("messages").appendChild(wrap);
-    scrollToBottom();
+  }
+  main.appendChild(bubble);
+  wrap.appendChild(main);
+  $("messages").appendChild(wrap);
+  scrollToBottom();
+  return { wrapEl: wrap, bubbleEl: bubble, metaEl: meta };
+}
 
+// 启动一个成员的回复请求；返回 Promise，回复结束（成功/报错/停止）时 resolve(ok)。
+// priorReplyNames 为本轮先答成员名字，依次回复时传入。
+function startMemberReply(member, bubbleRefs, grantByGateway, priorReplyNames) {
+  return new Promise(function (resolve) {
+    bubbleRefs.bubbleEl.innerHTML =
+      '<span class="typing"><span></span><span></span><span></span></span>';
     var requestId = "r" + (++requestSeq);
     pendingChats.set(requestId, {
-      member: member, bubbleEl: bubble, wrapEl: wrap, text: "", raf: null
+      member: member,
+      bubbleEl: bubbleRefs.bubbleEl,
+      wrapEl: bubbleRefs.wrapEl,
+      metaEl: bubbleRefs.metaEl,
+      text: "",
+      raf: null,
+      onDone: resolve
     });
 
     var gateway = gatewayById(member.gatewayId);
@@ -931,21 +1116,137 @@ async function sendMessage() {
         apiKey: gateway.apiKey,
         model: member.model,
         temperature: member.temperature,
-        messages: buildRequestMessages(member)
+        messages: buildRequestMessages(member, priorReplyNames)
       });
     } catch (e) {
       finishChat(requestId, null, "无法连接扩展后台，请重新打开侧边栏再试。");
     }
   });
+}
 
+// 依次回复：按成员列表顺序一个一个答，后答者看得到先答者的回答。
+// 点「停止」或通道断开时取消队列，还没轮到的等待气泡直接移除。
+async function runReplyQueue(items, grantByGateway) {
+  var queue = { cancelled: false, waitingWraps: items.map(function (it) { return it.refs.wrapEl; }) };
+  replyQueue = queue;
+  updateComposerState();
+  var priorReplyNames = [];
+  for (var i = 0; i < items.length; i++) {
+    if (queue.cancelled) break;
+    queue.waitingWraps = items.slice(i + 1).map(function (it) { return it.refs.wrapEl; });
+    var ok = await startMemberReply(
+      items[i].member, items[i].refs, grantByGateway, priorReplyNames.slice());
+    if (ok) priorReplyNames.push(items[i].member.name);
+  }
+  if (replyQueue === queue) replyQueue = null;
   updateComposerState();
 }
 
+function cancelReplyQueue() {
+  if (!replyQueue) return;
+  replyQueue.cancelled = true;
+  replyQueue.waitingWraps.forEach(function (el) { el.remove(); });
+  replyQueue.waitingWraps = [];
+}
+
+async function sendMessage() {
+  var input = $("inputBox");
+  var text = input.value.trim();
+  var attachment = pendingAttachment;
+  var quote = pendingQuote;
+  if ((!text && !attachment && !quote) || pendingChats.size || replyQueue) return;
+
+  var resolved = resolveReplyTargets(text, members, chatSettings);
+  var targets = resolved.targets;
+
+  // 引用随这条消息发出，先消费掉附件条，避免重复发送
+  pendingAttachment = null;
+  pendingQuote = null;
+  renderAttachmentChip();
+  renderQuoteChip();
+
+  // 发送点击是用户手势，趁现在把目标网关的域名权限申请好（同域名只申请一次）
+  var grantByGateway = {};
+  await Promise.all(targets.map(async function (m) {
+    var gw = gatewayById(m.gatewayId);
+    if (!gw) { grantByGateway[m.id] = false; return; }
+    if (!(gw.id in grantByGateway)) {
+      grantByGateway[gw.id] = await ensureHostPermission(gw.baseUrl);
+    }
+    grantByGateway[m.id] = grantByGateway[gw.id];
+  }));
+
+  input.value = "";
+  hideMentionPopup();
+
+  // entry.text 存发给模型的全文（用户的话 + 引用块），后续追问时成员仍看得到；
+  // displayText + quote/attachment 元信息只用于气泡紧凑显示。
+  var userEntry = {
+    role: "user", name: "群主",
+    text: composeUserContent(text, attachment, quote),
+    time: Date.now()
+  };
+  if (attachment || quote) {
+    userEntry.displayText = text ||
+      (quote && attachment ? "请看引用的消息和页面内容。"
+        : quote ? "请看这条引用的消息。"
+        : defaultQuotePrompt(attachment));
+  }
+  if (quote) {
+    userEntry.quote = {
+      author: quote.author,
+      text: quote.text,
+      excerpt: quote.excerpt,
+      truncated: !!quote.truncated
+    };
+  }
+  if (attachment) {
+    userEntry.attachment = {
+      kind: attachment.kind,
+      title: attachment.title,
+      url: attachment.url,
+      chars: attachment.text.length,
+      truncated: !!attachment.truncated
+    };
+  }
+  messages.push(userEntry);
+  messages = messages.slice(-200);
+  saveState();
+  appendMessageEl(userEntry);
+
+  if (!targets.length) {
+    // 没人回复：消息已发出。@ 了未启用成员时提醒一句，其余靠输入框下方提示说明。
+    var disabledMention = findDisabledMention(text, members);
+    if (disabledMention && resolved.reason !== "silent") {
+      toast(disabledMention.name + " 还没启用，这条消息没有人回复");
+    } else if (!enabledMembers().length && resolved.reason !== "silent" &&
+               (parseMentions(text, members).all || text.indexOf("@") !== -1)) {
+      toast("还没有启用任何成员，去设置里打开一个吧");
+    }
+    return;
+  }
+
+  var sequential = chatSettings.multiReply === "sequential" && targets.length > 1;
+  var items = targets.map(function (member) {
+    return { member: member, refs: createReplyBubble(member, sequential) };
+  });
+  if (sequential) {
+    runReplyQueue(items, grantByGateway);
+  } else {
+    items.forEach(function (item) {
+      startMemberReply(item.member, item.refs, grantByGateway, []);
+    });
+    updateComposerState();
+  }
+}
+
 function stopAll() {
-  if (!port) return;
+  cancelReplyQueue();
+  if (!port) { updateComposerState(); return; }
   pendingChats.forEach(function (_, requestId) {
     try { port.postMessage({ type: "abort", requestId: requestId }); } catch (e) { /* 忽略 */ }
   });
+  updateComposerState();
 }
 
 // ---------- 引用当前页面 / 选中文字 ----------
@@ -1293,6 +1594,8 @@ function renderMemberList() {
 function renderSettings() {
   renderGatewayList();
   renderMemberList();
+  $("selReplyMode").value = chatSettings.replyMode;
+  $("selMultiReply").value = chatSettings.multiReply;
 }
 
 // ---------- 网关编辑 ----------
@@ -1753,7 +2056,8 @@ function exportConfig() {
     version: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     gateways: gateways,
-    members: members
+    members: members,
+    chatSettings: chatSettings
   };
   var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   var url = URL.createObjectURL(blob);
@@ -1822,7 +2126,12 @@ function parseImportData(data) {
     var ids = newGateways.map(function (g) { return g.id; });
     if (new Set(ids).size !== ids.length) throw new Error("导入文件里有重复的网关 ID");
     var newMembers = data.members.map(function (m, i) { return sanitizeMember(m, i, ids); });
-    return { gateways: newGateways, members: newMembers, migrated: false };
+    return {
+      gateways: newGateways,
+      members: newMembers,
+      migrated: false,
+      chatSettings: data.chatSettings ? normalizeChatSettings(data.chatSettings) : null
+    };
   }
   var list = Array.isArray(data) ? data : (data && data.members);
   if (Array.isArray(list) && list.length && list.some(isV1Member)) {
@@ -1832,7 +2141,7 @@ function parseImportData(data) {
       }
     });
     var migrated = migrateV1Members(list);
-    return { gateways: migrated.gateways, members: migrated.members, migrated: true };
+    return { gateways: migrated.gateways, members: migrated.members, migrated: true, chatSettings: null };
   }
   throw new Error("文件里没有可导入的网关/成员配置");
 }
@@ -1847,9 +2156,11 @@ function importConfig(file) {
           " 个成员配置，确定吗？")) return;
       gateways = parsed.gateways;
       members = parsed.members;
+      if (parsed.chatSettings) chatSettings = parsed.chatSettings;
       saveState();
       renderMemberRow();
       renderSettings();
+      updateComposerHint();
       toast("导入成功，共 " + gateways.length + " 个网关、" + members.length + " 个成员" +
         (parsed.migrated ? "（旧版配置已自动迁移）" : ""));
     } catch (e) {
@@ -1871,6 +2182,26 @@ function bindEvents() {
     pendingAttachment = null;
     renderAttachmentChip();
     $("inputBox").focus();
+  });
+  $("btnRemoveQuote").addEventListener("click", function () {
+    pendingQuote = null;
+    renderQuoteChip();
+    $("inputBox").focus();
+  });
+
+  // 群聊回复设置（改完立即保存生效）
+  $("selReplyMode").addEventListener("change", function () {
+    chatSettings.replyMode = $("selReplyMode").value;
+    chatSettings = normalizeChatSettings(chatSettings);
+    saveState();
+    updateComposerHint();
+    toast("回复模式已保存，立即生效");
+  });
+  $("selMultiReply").addEventListener("change", function () {
+    chatSettings.multiReply = $("selMultiReply").value;
+    chatSettings = normalizeChatSettings(chatSettings);
+    saveState();
+    toast("多人回复方式已保存，立即生效");
   });
 
   input.addEventListener("input", showMentionPopup);
@@ -1989,6 +2320,7 @@ function init() {
   loadState().then(function () {
     renderMemberRow();
     renderMessages();
+    updateComposerHint();
     showView("chatView");
     $("inputBox").focus();
   });
@@ -2007,7 +2339,20 @@ if (typeof module !== "undefined" && module.exports) {
     addManualModel: addManualModel,
     uniqueMemberName: uniqueMemberName,
     memberFromModel: memberFromModel,
+    defaultChatSettings: defaultChatSettings,
+    normalizeChatSettings: normalizeChatSettings,
+    parseMentions: parseMentions,
+    findDisabledMention: findDisabledMention,
+    resolveReplyTargets: resolveReplyTargets,
     parseTargetMembers: parseTargetMembers,
+    ANTI_REPEAT_GENERAL: ANTI_REPEAT_GENERAL,
+    sequentialInstruction: sequentialInstruction,
+    buildSystemPrompt: buildSystemPrompt,
+    QUOTE_TEXT_LIMIT: QUOTE_TEXT_LIMIT,
+    quoteExcerpt: quoteExcerpt,
+    makeQuote: makeQuote,
+    formatQuoteBlock: formatQuoteBlock,
+    quoteChipLabel: quoteChipLabel,
     PAGE_TEXT_LIMIT: PAGE_TEXT_LIMIT,
     cleanPageText: cleanPageText,
     classifyPageUrl: classifyPageUrl,

@@ -29,6 +29,10 @@
         <button id="btnQuoteSelection" class="btn btn-small btn-tool" type="button" title="读取你在页面上选中的文字，附到下一条消息里">✂️ 引用选中</button>
         <span class="composer-tools-hint">点按钮才读取页面，内容只发给你配置的网关</span>
       </div>
+      <div id="quoteChip" class="attachment-chip hidden">
+        <span id="quoteLabel" class="attachment-label"></span>
+        <button id="btnRemoveQuote" class="attachment-remove" type="button" title="移除引用">×</button>
+      </div>
       <div id="attachmentChip" class="attachment-chip hidden">
         <span id="attachmentLabel" class="attachment-label"></span>
         <button id="btnRemoveAttachment" class="attachment-remove" type="button" title="移除引用">×</button>
@@ -40,7 +44,7 @@
           <button id="btnSend" class="btn btn-primary" type="button">发送</button>
         </div>
       </div>
-      <div class="composer-hint">Enter 发送 · Shift+Enter 换行 · 不 @ 任何人时所有启用成员都会回复 · 可引用当前页面一起讨论</div>
+      <div id="composerHint" class="composer-hint">Enter 发送 · Shift+Enter 换行 · @某人只叫他，@所有人全员回复，不 @ 只发消息</div>
     </footer>
   </div>
 
@@ -59,6 +63,26 @@
       <div class="settings-group-title">成员</div>
       <div id="memberList" class="member-list"></div>
       <button id="btnAddMember" class="btn btn-primary btn-block" type="button">＋ 添加成员</button>
+
+      <div class="settings-section">
+        <div class="settings-section-title">群聊回复</div>
+        <label class="field">
+          <span class="field-label">回复模式</span>
+          <select id="selReplyMode">
+            <option value="mention" selected>被 @ 再答复（@某人只叫他，@所有人全员回，不 @ 没人回）</option>
+            <option value="all">默认全员答复（不 @ 也全员回，@某人只叫他）</option>
+            <option value="silent">全员静默（谁都不回，只发消息）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">多人回复</span>
+          <select id="selMultiReply">
+            <option value="sequential" selected>依次回复（后答的看得到先答的，不重复）</option>
+            <option value="parallel">并行回复（一起答，互看不到）</option>
+          </select>
+        </label>
+        <p class="note">「被 @ 再答复」时不 @ 任何人，消息只是发到群里，没人回复，也不请求网关；想让大家都答就 @所有人。「全员静默」适合只记笔记、贴引用，不触发任何请求。多人依次回复时，后面的成员会先看前面成员的回答，只补充或纠正，不重复。</p>
+      </div>
 
       <div class="settings-section">
         <div class="settings-section-title">配置备份</div>

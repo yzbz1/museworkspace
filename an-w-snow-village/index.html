@@ -82,19 +82,19 @@ function frame(now){
  // tyre tracks / centre dashes moving toward viewer
  for(let i=0;i<14;i++){
    let d=((i*9 - (pos%9) + 126)%126); // metres ahead 0..126
-   const p=1/(1+d*.16), y=horizon+(H-horizon)*(1-p)*1.02, wdt=2+70*(1-p);
-   const rx=cx+bend*p+Math.sin((pos+d)*.05)*W*.05*(1-p);
+   const p=1/(1+d*.16), y=horizon+(H-horizon)*p*1.02, wdt=2+70*p;
+   const rx=cx+bend*(1-p)+Math.sin((pos+d)*.05)*W*.05*p;
    x.fillStyle=mix([214,216,218],[96,102,120],night);
-   x.fillRect(rx-wdt*.42,y,wdt*.10,3+10*(1-p));x.fillRect(rx+wdt*.32,y,wdt*.10,3+10*(1-p));
+   x.fillRect(rx-wdt*.42,y,wdt*.10,3+10*p);x.fillRect(rx+wdt*.32,y,wdt*.10,3+10*p);
  }
  // objects along road: houses, poles+lamps, trees. z = metres ahead
  const objs=[];
- for(let i=0;i<26;i++){const base=i*11+6;let d=base-pos;if(d<-8)d+=286;if(d<130)objs.push({d,i,kind:i%3,side:i%2?1:-1})}
+ for(let i=0;i<26;i++){const base=i*11+6;let d=base-pos;if(d<-8)d+=286;if(d>=0.5&&d<130)objs.push({d,i,kind:i%3,side:i%2?1:-1})}
  objs.sort((a,b)=>b.d-a.d);
  for(const o of objs){
-   const p=1/(1+o.d*.16), s=(1-p); // s 0 far .. ~1 near
+   const p=1/(1+o.d*.16), s=p; // s ~1 near .. 0 far
    const y=horizon+(H-horizon)*s*1.02;
-   const rx=cx+bend*p+Math.sin((pos+o.d)*.05)*W*.05*s + o.side*(30+W*.34*s);
+   const rx=cx+bend*(1-p)+Math.sin((pos+o.d)*.05)*W*.05*s + o.side*(30+W*.34*s);
    const u=8+150*s; // unit size
    if(o.kind===0){ // house
      const hw=u*1.15,hh=u*.62;
@@ -126,9 +126,9 @@ function frame(now){
    }
  }
  // the cat waiting at the village entrance (grows as you approach 120m)
- const remain=120-pos, cp=1/(1+Math.max(0,remain)*.16), cs=1-cp;
+ const remain=120-pos, cp=1/(1+Math.max(0,remain)*.16), cs=Math.min(cp,.92);
  if(remain<70){
-   const cy=horizon+(H-horizon)*cs*1.02, cxp=cx+bend*cp+Math.sin(120*.05)*W*.05*cs + W*.10*cs;
+   const cy=horizon+(H-horizon)*cs*1.02, cxp=cx+bend*(1-cp)+Math.sin(120*.05)*W*.05*cs + W*.10*cs;
    const u=10+120*cs, bobc=Math.sin(now/600)*u*.012;
    x.save();x.translate(cxp,cy+bobc);
    x.fillStyle='rgba(30,34,46,.25)';x.beginPath();x.ellipse(0,2,u*.34,u*.07,0,0,7);x.fill();
